@@ -92,4 +92,50 @@ pip install -r requirements.txt
 Start the application:
 
 ```bash
-python
+python app.py
+```
+
+Open the application:
+
+```text
+http://127.0.0.1:8000/
+```
+
+## API Endpoints
+
+| Method | Endpoint | Description |
+|---|---|---|
+| GET | `/health` | Application health check |
+| POST | `/api/travel` | Submit a travel request |
+
+Example API request:
+
+```bash
+curl -X POST http://127.0.0.1:8000/api/travel \
+  -H "Content-Type: application/json" \
+  -d '{"message":"Plan a 3-day trip to Tokyo with a budget of $1200"}'
+```
+
+## How It Works
+
+TripBuddy AI follows a multi-agent workflow orchestrated through LangGraph:
+
+1. **User Request:** Accepts a natural-language travel query.
+2. **Flight Agent:** Retrieves relevant flight information.
+3. **Hotel Agent:** Researches accommodation options.
+4. **Itinerary Agent:** Generates a day-by-day travel plan.
+5. **Response Agent:** Combines the results into a structured response.
+
+## Contributing
+
+Contributions are welcome!
+
+1. Fork the repository.
+2. Create a feature branch.
+3. Implement your changes.
+4. Submit a pull request.
+
+## Acknowledgments
+
+TripBuddy AI demonstrates how multi-agent systems, LLMs, and external APIs can be integrated into a practical travel planning application using LangGraph and LangChain.
+
