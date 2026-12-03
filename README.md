@@ -1,141 +1,137 @@
-# ✈️ TripBuddy AI — Multi-Agent Travel Planner
+# TripBuddy AI — Multi-Agent Travel Planner
 
-TripBuddy AI is an AI-powered travel planning application that converts natural-language travel requests into structured trip plans, including flight information, hotel recommendations, and day-by-day itineraries.
-
-Built with **LangGraph, LangChain, FastAPI, and Groq**, it uses a multi-agent workflow to coordinate travel research and itinerary generation.
+TripBuddy AI turns a natural-language travel request into a researched itinerary. A LangGraph workflow routes work to specialist agents, gathers information through MCP integrations, and pauses for human review before producing the final plan.
 
 ## Features
 
-- ✈️ **Flight Search:** Retrieves flight information using AviationStack.
-- 🏨 **Hotel Research:** Finds accommodation options using Tavily.
-- 🤖 **Multi-Agent Architecture:** Coordinates specialized agents using LangGraph.
-- 🗺️ **Itinerary Generation:** Creates structured, day-by-day travel plans.
-- 💬 **Conversational Interface:** Accepts natural-language travel requests.
-- 💾 **Conversation Persistence:** Stores conversation state using PostgreSQL.
-- ⚡ **LLM Integration:** Uses Groq-powered language models for intelligent responses.
+- **Supervisor and input guardrail:** checks whether a request is travel-related and selects the specialist agents needed.
+- **Travel specialists:** flight, hotel, weather, budget, and itinerary agents.
+- **Human-in-the-loop (HITL):** review a draft, approve it, or request a revision with feedback.
+- **Persistent workflow state:** LangGraph checkpoints conversations in PostgreSQL so a paused thread can resume.
+- **Research integrations:** Tavily search, AviationStack flight data, and a local OpenWeather MCP server.
+- **Web interface and PDF export:** submit trip requests, review drafts, and download the plan.
 
-## Tech Stack
+## Workflow
 
-| Category | Technologies |
+1. The user submits a trip request in the web interface.
+2. The input guardrail checks the request; unrelated requests are returned without specialist research.
+3. The supervisor extracts trip constraints and chooses the relevant agents. The itinerary agent is always included.
+4. Selected agents gather flight, hotel, weather, and/or budget information using the configured integrations.
+5. The itinerary agent creates a draft and LangGraph pauses at the human-approval step.
+6. The user approves the draft or submits revision feedback. The graph resumes using the saved PostgreSQL checkpoint.
+7. The final agent creates the polished itinerary and returns it to the interface.
+
+## Technology and integrations
+
+| Area | Technology |
 |---|---|
-| Backend | Python, FastAPI |
-| AI Orchestration | LangGraph, LangChain |
-| LLM | Groq |
-| Database | PostgreSQL |
-| Flight Data | AviationStack API |
-| Web Search | Tavily API |
-| Frontend | HTML, CSS, JavaScript, Jinja2 |
+| API server | FastAPI, Uvicorn |
+| Agent orchestration and state | LangGraph, LangChain, PostgreSQL checkpointer |
+| Language model | Google Gemini through `langchain-google-genai` |
+| Tool protocol | Model Context Protocol (MCP), `langchain-mcp-adapters` |
+| Flight information | AviationStack |
+| Web research | Tavily |
+| Weather and forecast | OpenWeather, served by `custom_weather_mcp_server.py` |
+| Frontend | HTML, CSS, JavaScript, Jinja2, Marked.js |
+| PDF export | html2pdf.js |
 
-## Project Structure
+## Project layout
 
 ```text
-TripBuddy-AI/
-├── app.py                # FastAPI application
-├── backend.py            # LangGraph agent workflow
-├── requirements.txt      # Project dependencies
-├── static/               # Frontend assets
-├── templates/            # HTML templates
-└── tools/                # Flight and search integrations
+.
+├── app.py                       # FastAPI app and HTTP endpoints
+├── backend.py                   # LangGraph agents, routing, HITL, and PostgreSQL checkpointing
+├── mcp_client.py                # Gemini setup and MCP integrations
+├── custom_weather_mcp_server.py # Local OpenWeather MCP server
+├── requirements.txt             # Python dependencies
+├── templates/
+│   └── index.html               # Main web interface
+└── static/
+    ├── script.js                # Frontend workflow and PDF download
+    └── style.css                # Interface and PDF styles
 ```
 
-## Prerequisites
+## Requirements
 
-- Python 3.10+
-- PostgreSQL
-- Groq API key
-- Tavily API key
-- AviationStack API key
+- Python 3.10 or later
+- PostgreSQL database with a connection URL
+- API keys for Google Gemini, Tavily, AviationStack, and OpenWeather
+- `uv` (which provides the `uvx` command) for the AviationStack integration
 
-## Environment Setup
-
-Create a `.env` file in the project root:
+The app loads credentials from a root-level `.env` file. Create one with:
 
 ```env
-DATABASE_URL=postgresql://user:password@localhost:5432/travel_db
-
-GROQ_API_KEY=your_groq_api_key
+DATABASE_URL=postgresql://username:password@host:5432/database?sslmode=require
+GOOGLE_API_KEY=your_google_ai_studio_key
 TAVILY_API_KEY=your_tavily_api_key
-AVIATIONSTACK_API_KEY=your_aviationstack_api_key
-
-DEFAULT_ORIGIN_IATA=DAC
+AVIATION_STACK_API_KEY=your_aviationstack_api_key
+OPENWEATHER_API_KEY=your_openweather_api_key
 ```
 
-## Installation
+`AVIATIONSTACK_API_KEY` is also accepted as an alternative spelling. Use a PostgreSQL database reachable from the machine running the app; the workflow initializes its LangGraph checkpoint tables at startup.
 
-Clone the repository:
+> **Keep credentials private.** Never commit `.env` or paste API keys into source code. The repository ignores `.env`; if a key is ever exposed or pushed, revoke and replace it.
 
-```bash
-git clone https://github.com/your-username/TripBuddy-AI.git
-cd TripBuddy-AI
+## Run locally
+
+From the repository root, create and activate a virtual environment, then install the pinned dependencies:
+
+```powershell
+py -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install --upgrade pip
+python -m pip install -r requirements.txt
 ```
 
-Create and activate a virtual environment:
+Create and populate `.env` using the example above, then start the server:
 
-```bash
-python -m venv .venv
-
-# Windows
-.venv\Scripts\activate
-
-# macOS / Linux
-source .venv/bin/activate
-```
-
-Install dependencies:
-
-```bash
-pip install -r requirements.txt
-```
-
-## Run Locally
-
-Start the application:
-
-```bash
+```powershell
 python app.py
 ```
 
-Open the application:
+Open [http://127.0.0.1:8000](http://127.0.0.1:8000). The health endpoint is available at [http://127.0.0.1:8000/health](http://127.0.0.1:8000/health).
 
-```text
-http://127.0.0.1:8000/
+## API
+
+### Start a travel plan
+
+`POST /api/travel`
+
+```json
+{
+  "message": "Plan a 5-day trip to Tokyo with flights, hotels, and a moderate budget.",
+  "thread_id": null
+}
 ```
 
-## API Endpoints
+The response includes the draft, a `thread_id`, and `requires_approval`. Keep the returned thread ID to approve or revise the draft.
 
-| Method | Endpoint | Description |
-|---|---|---|
-| GET | `/health` | Application health check |
-| POST | `/api/travel` | Submit a travel request |
+### Approve or revise a draft
 
-Example API request:
+`POST /api/travel/approve`
 
-```bash
-curl -X POST http://127.0.0.1:8000/api/travel \
-  -H "Content-Type: application/json" \
-  -d '{"message":"Plan a 3-day trip to Tokyo with a budget of $1200"}'
+Approve:
+
+```json
+{
+  "thread_id": "THREAD_ID_FROM_PREVIOUS_RESPONSE",
+  "approved": true,
+  "feedback": ""
+}
 ```
 
-## How It Works
+Request a revision:
 
-TripBuddy AI follows a multi-agent workflow orchestrated through LangGraph:
+```json
+{
+  "thread_id": "THREAD_ID_FROM_PREVIOUS_RESPONSE",
+  "approved": false,
+  "feedback": "Reduce the hotel cost and include one free afternoon."
+}
+```
 
-1. **User Request:** Accepts a natural-language travel query.
-2. **Flight Agent:** Retrieves relevant flight information.
-3. **Hotel Agent:** Researches accommodation options.
-4. **Itinerary Agent:** Generates a day-by-day travel plan.
-5. **Response Agent:** Combines the results into a structured response.
-
-## Contributing
-
-Contributions are welcome!
-
-1. Fork the repository.
-2. Create a feature branch.
-3. Implement your changes.
-4. Submit a pull request.
+The API also provides `GET /health` for a basic health check.
 
 ## Acknowledgments
 
 TripBuddy AI demonstrates how multi-agent systems, LLMs, and external APIs can be integrated into a practical travel planning application using LangGraph and LangChain.
-
