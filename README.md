@@ -1,4 +1,4 @@
-# TripBuddy AI — Multi-Agent Travel Planner (Phase 1 SaaS MVP)
+# TripBuddy AI — Multi-Agent Travel Planner
 
 TripBuddy AI turns a natural-language or structured travel request into a researched itinerary. A LangGraph workflow routes work to specialist agents (`flight_agent`, `hotel_agent`, `weather_agent`, `budget_agent`, `itinerary_agent`), gathers live information through MCP integrations, and pauses for human review (HITL) before producing the final plan.
 
