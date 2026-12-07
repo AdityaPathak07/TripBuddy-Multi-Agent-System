@@ -65,10 +65,41 @@ def _subprocess_env(**updates: str | None) -> dict[str, str]:
 # LLM
 # =========================================================
 
-llm = ChatGoogleGenerativeAI(
-    model="gemini-3.5-flash-lite",
-    api_key=_require_env("GOOGLE_API_KEY", GOOGLE_API_KEY),
-)
+llm: ChatGoogleGenerativeAI | None = None
+
+
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip() or "gemini-3.5-flash-lite"
+GEMINI_FALLBACK_MODELS = [
+    m.strip()
+    for m in os.getenv("GEMINI_FALLBACK_MODELS", "gemini-3.5-flash,gemini-3.6-flash").split(",")
+    if m.strip()
+]
+_llm_cache: dict[str, ChatGoogleGenerativeAI] = {}
+
+
+def _get_llm(model_name: str | None = None) -> ChatGoogleGenerativeAI:
+    """Lazily initialize the Gemini client so imports succeed without API keys in tests."""
+    global llm
+    target = model_name or GEMINI_MODEL
+    if target == GEMINI_MODEL and llm is not None:
+        return llm
+    cached = _llm_cache.get(target)
+    if cached is not None:
+        return cached
+    api_key = _require_env(
+        "GOOGLE_API_KEY",
+        GOOGLE_API_KEY or os.getenv("GOOGLE_API_KEY"),
+    )
+    client_llm = ChatGoogleGenerativeAI(
+        model=target,
+        api_key=api_key,
+        timeout=45,
+        max_retries=2,
+    )
+    _llm_cache[target] = client_llm
+    if target == GEMINI_MODEL:
+        llm = client_llm
+    return client_llm
 # =========================================================
 # MCP client
 # =========================================================
@@ -299,7 +330,24 @@ Return only the destination name.
 Do not add any explanation.
 """
 
-    response = llm.invoke(prompt)
+    candidates = [GEMINI_MODEL] + [m for m in GEMINI_FALLBACK_MODELS if m != GEMINI_MODEL]
+    response = None
+    last_exc: Exception | None = None
+    for idx, model_name in enumerate(candidates):
+        try:
+            response = _get_llm(model_name).invoke(prompt)
+            break
+        except Exception as exc:
+            last_exc = exc
+            msg = str(exc).upper()
+            is_transient = any(
+                t in msg for t in ("503", "UNAVAILABLE", "429", "RESOURCE_EXHAUSTED", "HIGH DEMAND")
+            )
+            if is_transient and idx < len(candidates) - 1:
+                continue
+            raise
+    if response is None and last_exc is not None:
+        raise last_exc
 
     destination = str(
         response.content

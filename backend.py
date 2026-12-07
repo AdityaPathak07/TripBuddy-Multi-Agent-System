@@ -1,3 +1,4 @@
+import atexit
 import os
 import certifi
 from dotenv import load_dotenv
@@ -13,7 +14,9 @@ import asyncio
 import json
 import psycopg
 from psycopg.rows import dict_row
+from psycopg_pool import ConnectionPool
 from langgraph.graph import StateGraph, START, END
+from langgraph.checkpoint.memory import MemorySaver
 from langgraph.checkpoint.postgres import PostgresSaver
 from langgraph.types import Command, interrupt
 from langchain_core.messages import (
@@ -40,21 +43,93 @@ def get_database_url():
     if not database_url:
         raise ValueError(
             "DATABASE_URL is missing. "
-            "Please add your Render PostgreSQL External Database URL to .env"
+            "Please add your PostgreSQL URL to .env"
         )
 
     if "sslmode=" not in database_url:
-        separator = "&" if "?" in database_url else "?"
-        database_url = f"{database_url}{separator}sslmode=require"
+        is_local = any(
+            host in database_url
+            for host in ("localhost", "127.0.0.1", "@postgres:")
+        )
+        if not is_local:
+            separator = "&" if "?" in database_url else "?"
+            database_url = f"{database_url}{separator}sslmode=require"
 
     return database_url
 
-GOOGLE_API_KEY = os.getenv("GOOGLE_API_KEY")
 
-llm = ChatGoogleGenerativeAI(
-    model="gemini-3.5-flash-lite",
-    api_key=GOOGLE_API_KEY,
+GOOGLE_API_KEY = os.getenv("GOOGLE_API_KEY")
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip() or "gemini-3.5-flash-lite"
+GEMINI_FALLBACK_MODELS = [
+    m.strip()
+    for m in os.getenv("GEMINI_FALLBACK_MODELS", "gemini-3.5-flash,gemini-3.6-flash").split(",")
+    if m.strip()
+]
+
+_llm_cache: dict[str, ChatGoogleGenerativeAI] = {}
+llm: ChatGoogleGenerativeAI | None = (
+    ChatGoogleGenerativeAI(
+        model=GEMINI_MODEL,
+        api_key=GOOGLE_API_KEY,
+        timeout=45,
+        max_retries=2,
+    )
+    if GOOGLE_API_KEY
+    else None
 )
+
+
+def _get_llm(model_name: str | None = None) -> ChatGoogleGenerativeAI:
+    global llm
+    target_model = model_name or GEMINI_MODEL
+    if target_model == GEMINI_MODEL and llm is not None:
+        return llm
+    cached = _llm_cache.get(target_model)
+    if cached is not None:
+        return cached
+    api_key = os.getenv("GOOGLE_API_KEY")
+    if not api_key:
+        raise ValueError("GOOGLE_API_KEY is missing. Add it to your .env file.")
+    client_llm = ChatGoogleGenerativeAI(
+        model=target_model,
+        api_key=api_key,
+        timeout=45,
+        max_retries=2,
+    )
+    _llm_cache[target_model] = client_llm
+    if target_model == GEMINI_MODEL:
+        llm = client_llm
+    return client_llm
+
+
+def _is_transient_model_error(exc: Exception) -> bool:
+    msg = str(exc).upper()
+    return any(
+        token in msg
+        for token in ("503", "UNAVAILABLE", "429", "RESOURCE_EXHAUSTED", "HIGH DEMAND")
+    )
+
+
+def _invoke_llm(messages: list[AnyMessage], **kwargs: Any):
+    """Invoke the primary Gemini model and fall back on transient 503/429 capacity spikes."""
+    candidates = [GEMINI_MODEL] + [m for m in GEMINI_FALLBACK_MODELS if m != GEMINI_MODEL]
+    last_exc: Exception | None = None
+    for idx, model_name in enumerate(candidates):
+        try:
+            return _get_llm(model_name).invoke(messages, **kwargs)
+        except Exception as exc:
+            last_exc = exc
+            if _is_transient_model_error(exc) and idx < len(candidates) - 1:
+                print(
+                    f"[LLM fallback] {model_name} unavailable ({exc}); "
+                    f"retrying with {candidates[idx + 1]}",
+                    flush=True,
+                )
+                continue
+            raise
+    if last_exc is not None:
+        raise last_exc
+    raise RuntimeError("No Gemini model candidates configured.")
 
 # =========================
 # State
@@ -121,7 +196,7 @@ def _content_to_text(content: Any) -> str:
 
 
 def _llm_text(system_prompt: str, user_prompt: str) -> str:
-    response = llm.invoke(
+    response = _invoke_llm(
         [
             SystemMessage(content=system_prompt),
             HumanMessage(content=user_prompt),
@@ -138,7 +213,7 @@ def _json_from_llm(text: str) -> dict[str, Any]:
     if start == -1 or end == -1 or end < start:
         raise ValueError("The model did not return a JSON object.")
 
-    return json.loads(text[start : end + 1])
+    return json.loads(text[start : end + 1], strict=False)
 
 
 def _empty_constraints() -> dict[str, Any]:
@@ -342,7 +417,7 @@ def flight_agent(state: TravelState):
             airline_data=str(airlines)[:1000],
         )
 
-        response = llm.invoke(
+        response = _invoke_llm(
             [
                 SystemMessage(content="You are an expert travel flight planner."),
                 HumanMessage(content=prompt),
@@ -403,18 +478,21 @@ def hotel_agent(state: TravelState):
 # =========================
 # Weather Agent 
 # =========================
+async def _fetch_weather_and_forecast(city: str) -> tuple[Any, Any]:
+    return await asyncio.gather(
+        weather_mcp_search(city),
+        forecast_mcp_search(city),
+    )
+
+
 def weather_agent(state: TravelState):
     city = extract_destination(
         state["user_query"]
     )
 
     try:
-        weather_data = asyncio.run(
-            weather_mcp_search(city)
-        )
-
-        forecast_data = asyncio.run(
-            forecast_mcp_search(city)
+        weather_data, forecast_data = asyncio.run(
+            _fetch_weather_and_forecast(city)
         )
 
         weather_results = f"""
@@ -480,7 +558,7 @@ Return:
 If exact live prices are unavailable, clearly label estimates as approximate.
 """
 
-    response = llm.invoke(
+    response = _invoke_llm(
         [
             SystemMessage(content="You are a practical travel budget analyst."),
             HumanMessage(content=prompt),
@@ -523,7 +601,7 @@ Make the itinerary practical, budget-aware, and easy to follow.
 Create a clear draft that is ready for human review.
 """
 
-    response = llm.invoke(
+    response = _invoke_llm(
         [
             SystemMessage(content="You are an expert travel planner."),
             HumanMessage(content=prompt),
@@ -623,7 +701,7 @@ Important:
 - Incorporate the human feedback when revision was requested.
 """
 
-    response = llm.invoke(
+    response = _invoke_llm(
         [
             SystemMessage(
                 content="You are a professional AI travel booking assistant."
@@ -717,18 +795,53 @@ graph.add_edge("final_agent", END)
 graph.add_edge("guardrail_blocked", END)
 
 # =========================
-# PostgreSQL Checkpointer 
+# PostgreSQL Checkpointer (lazy thread-safe pool init)
 # =========================
-DATABASE_URL = get_database_url()
-_conn = psycopg.connect(
-    DATABASE_URL,
-    autocommit=True,
-    row_factory=dict_row,
-)
-checkpointer = PostgresSaver(_conn)
-checkpointer.setup()
+_pool: ConnectionPool | None = None
+checkpointer = None
+travel_graph = None
 
-travel_graph = graph.compile(checkpointer=checkpointer)
+
+def get_travel_graph():
+    """Compile and cache the LangGraph workflow with PostgresSaver (or MemorySaver fallback)."""
+    global _pool, checkpointer, travel_graph
+    if travel_graph is not None:
+        return travel_graph
+
+    raw_db_url = os.getenv("DATABASE_URL", "").strip()
+    if raw_db_url and raw_db_url.startswith(("postgres://", "postgresql://")):
+        database_url = get_database_url()
+        _pool = ConnectionPool(
+            conninfo=database_url,
+            min_size=1,
+            max_size=10,
+            kwargs={"autocommit": True, "row_factory": dict_row},
+        )
+        checkpointer = PostgresSaver(_pool)
+        checkpointer.setup()
+    else:
+        print(
+            "DATABASE_URL is not configured for PostgreSQL; "
+            "using in-memory LangGraph checkpointer for local/test mode."
+        )
+        checkpointer = MemorySaver()
+
+    travel_graph = graph.compile(checkpointer=checkpointer)
+    return travel_graph
+
+
+def close_checkpointer_pool() -> None:
+    """Close the PostgreSQL checkpointer connection pool cleanly on shutdown."""
+    global _pool
+    if _pool is not None:
+        try:
+            _pool.close()
+        except Exception:
+            pass
+        _pool = None
+
+
+atexit.register(close_checkpointer_pool)
 
 
 # =========================
@@ -794,7 +907,7 @@ def run_travel_agent(user_input: str, thread_id: str | None = None):
 
     config = {"configurable": {"thread_id": thread_id}}
 
-    result = travel_graph.invoke(
+    result = get_travel_graph().invoke(
         {
             "messages": [HumanMessage(content=user_input)],
             "user_query": user_input,
@@ -830,7 +943,7 @@ def resume_travel_agent(
         raise ValueError("thread_id is required to resume a travel plan.")
 
     config = {"configurable": {"thread_id": thread_id}}
-    result = travel_graph.invoke(
+    result = get_travel_graph().invoke(
         Command(
             resume={
                 "approved": approved,

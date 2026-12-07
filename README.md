@@ -1,137 +1,134 @@
-# TripBuddy AI — Multi-Agent Travel Planner
+# TripBuddy AI — Multi-Agent Travel Planner (Phase 1 SaaS MVP)
 
-TripBuddy AI turns a natural-language travel request into a researched itinerary. A LangGraph workflow routes work to specialist agents, gathers information through MCP integrations, and pauses for human review before producing the final plan.
+TripBuddy AI turns a natural-language or structured travel request into a researched itinerary. A LangGraph workflow routes work to specialist agents (`flight_agent`, `hotel_agent`, `weather_agent`, `budget_agent`, `itinerary_agent`), gathers live information through MCP integrations, and pauses for human review (HITL) before producing the final plan.
+
+Phase 1 wraps the existing FastAPI + LangGraph + MCP engine in a multi-tenant B2C SaaS with JWT authentication, per-user trip persistence in PostgreSQL, and a Next.js + TypeScript + Tailwind CSS dashboard.
 
 ## Features
 
 - **Supervisor and input guardrail:** checks whether a request is travel-related and selects the specialist agents needed.
-- **Travel specialists:** flight, hotel, weather, budget, and itinerary agents.
-- **Human-in-the-loop (HITL):** review a draft, approve it, or request a revision with feedback.
-- **Persistent workflow state:** LangGraph checkpoints conversations in PostgreSQL so a paused thread can resume.
-- **Research integrations:** Tavily search, AviationStack flight data, and a local OpenWeather MCP server.
-- **Web interface and PDF export:** submit trip requests, review drafts, and download the plan.
-
-## Workflow
-
-1. The user submits a trip request in the web interface.
-2. The input guardrail checks the request; unrelated requests are returned without specialist research.
-3. The supervisor extracts trip constraints and chooses the relevant agents. The itinerary agent is always included.
-4. Selected agents gather flight, hotel, weather, and/or budget information using the configured integrations.
-5. The itinerary agent creates a draft and LangGraph pauses at the human-approval step.
-6. The user approves the draft or submits revision feedback. The graph resumes using the saved PostgreSQL checkpoint.
-7. The final agent creates the polished itinerary and returns it to the interface.
-
-## Technology and integrations
-
-| Area | Technology |
-|---|---|
-| API server | FastAPI, Uvicorn |
-| Agent orchestration and state | LangGraph, LangChain, PostgreSQL checkpointer |
-| Language model | Google Gemini through `langchain-google-genai` |
-| Tool protocol | Model Context Protocol (MCP), `langchain-mcp-adapters` |
-| Flight information | AviationStack |
-| Web research | Tavily |
-| Weather and forecast | OpenWeather, served by `custom_weather_mcp_server.py` |
-| Frontend | HTML, CSS, JavaScript, Jinja2, Marked.js |
-| PDF export | html2pdf.js |
+- **Travel specialists:** flight, hotel, weather, budget, and itinerary agents via MCP (Tavily, AviationStack, local OpenWeather MCP server).
+- **Human-in-the-loop (HITL):** review a generated draft, approve it, or request revisions with feedback.
+- **User accounts & multi-tenancy:** email/password registration and login using Argon2 password hashing and Bearer JWT tokens. All trips and LangGraph `thread_id`s are isolated per user.
+- **Next.js SaaS Dashboard (`frontend/`):**
+  - Protected `/dashboard` showing saved trips, status, budget, and checklist progress.
+  - Structured `/trips/new` planner with client-side validation and quick presets.
+  - Interactive `/trip/[id]` editor with day-by-day activity check-off, drag-and-drop / button reordering, custom activity creation, HITL draft review, and specialist tabs (Flights, Hotels, Weather, Budget).
+- **Persistent workflow & trip state:** LangGraph checkpoints conversations in PostgreSQL (`PostgresSaver`) while user accounts and trips are stored in PostgreSQL (`users`, `trips`, and optional `pgvector` `travel_memories`).
 
 ## Project layout
 
 ```text
 .
-├── app.py                       # FastAPI app and HTTP endpoints
-├── backend.py                   # LangGraph agents, routing, HITL, and PostgreSQL checkpointing
-├── mcp_client.py                # Gemini setup and MCP integrations
-├── custom_weather_mcp_server.py # Local OpenWeather MCP server
-├── requirements.txt             # Python dependencies
-├── templates/
-│   └── index.html               # Main web interface
-└── static/
-    ├── script.js                # Frontend workflow and PDF download
-    └── style.css                # Interface and PDF styles
+├── app.py                         # FastAPI app, auth, trip CRUD, HITL, and /api/travel endpoints
+├── backend.py                     # LangGraph agents, routing, HITL, and PostgreSQL checkpointing
+├── mcp_client.py                  # Gemini setup and MCP integrations
+├── custom_weather_mcp_server.py   # Local OpenWeather MCP server
+├── db.py                          # SQLAlchemy engine, session management, pgvector init
+├── models.py                      # User and Trip ORM models
+├── schemas.py                     # Pydantic request/response schemas
+├── auth.py                        # Argon2 hashing, JWT tokens, user-scoped thread helpers
+├── itinerary_parser.py            # Markdown itinerary -> structured checklist items
+├── migrate.py                     # Database schema initialization CLI
+├── migrations/
+│   └── 001_initial_schema.sql     # PostgreSQL + optional pgvector schema
+├── tests/
+│   └── test_api.py                # FastAPI unit & multi-tenancy isolation tests
+├── frontend/                      # Next.js (App Router) + TypeScript + Tailwind UI
+├── docker-compose.yml             # PostgreSQL (pgvector) + FastAPI + Next.js stack
+├── .env.example                   # Backend environment template
+└── requirements.txt               # Python dependencies
 ```
 
-## Requirements
+## Configuration
 
-- Python 3.10 or later
-- PostgreSQL database with a connection URL
-- API keys for Google Gemini, Tavily, AviationStack, and OpenWeather
-- `uv` (which provides the `uvx` command) for the AviationStack integration
-
-The app loads credentials from a root-level `.env` file. Create one with:
+Copy `.env.example` to `.env` at the repository root and configure your keys:
 
 ```env
-DATABASE_URL=postgresql://username:password@host:5432/database?sslmode=require
+DATABASE_URL=postgresql://tripbuddy:tripbuddy@localhost:5432/tripbuddy
+JWT_SECRET_KEY=replace-with-a-long-random-secret
+JWT_ALGORITHM=HS256
+JWT_EXPIRE_MINUTES=1440
+CORS_ORIGINS=http://localhost:3000,http://127.0.0.1:3000
 GOOGLE_API_KEY=your_google_ai_studio_key
 TAVILY_API_KEY=your_tavily_api_key
 AVIATION_STACK_API_KEY=your_aviationstack_api_key
 OPENWEATHER_API_KEY=your_openweather_api_key
 ```
 
-`AVIATIONSTACK_API_KEY` is also accepted as an alternative spelling. Use a PostgreSQL database reachable from the machine running the app; the workflow initializes its LangGraph checkpoint tables at startup.
+Copy `frontend/.env.example` to `frontend/.env.local` if your FastAPI server runs on a custom URL:
 
-> **Keep credentials private.** Never commit `.env` or paste API keys into source code. The repository ignores `.env`; if a key is ever exposed or pushed, revoke and replace it.
+```env
+NEXT_PUBLIC_API_URL=http://127.0.0.1:8000
+```
+
+> **Keep credentials private.** Never commit `.env` or paste API keys into source code.
 
 ## Run locally
 
-From the repository root, create and activate a virtual environment, then install the pinned dependencies:
+### Option A: Docker Compose (Recommended — includes PostgreSQL + pgvector)
 
 ```powershell
-py -m venv .venv
-.\.venv\Scripts\Activate.ps1
-python -m pip install --upgrade pip
-python -m pip install -r requirements.txt
+docker compose up --build
 ```
 
-Create and populate `.env` using the example above, then start the server:
+- Next.js SaaS UI: [http://localhost:3000](http://localhost:3000)
+- FastAPI API & legacy UI: [http://localhost:8000](http://localhost:8000)
+- Health check: [http://localhost:8000/health](http://localhost:8000/health)
+
+### Option B: Run Backend and Frontend Separately
+
+1. **Backend (FastAPI + LangGraph):**
 
 ```powershell
+.\.venv\Scripts\Activate.ps1
+python -m pip install -r requirements.txt
+python migrate.py
 python app.py
 ```
 
-Open [http://127.0.0.1:8000](http://127.0.0.1:8000). The health endpoint is available at [http://127.0.0.1:8000/health](http://127.0.0.1:8000/health).
+2. **Frontend (Next.js):**
 
-## API
-
-### Start a travel plan
-
-`POST /api/travel`
-
-```json
-{
-  "message": "Plan a 5-day trip to Tokyo with flights, hotels, and a moderate budget.",
-  "thread_id": null
-}
+```powershell
+cd frontend
+npm install
+npm run dev
 ```
 
-The response includes the draft, a `thread_id`, and `requires_approval`. Keep the returned thread ID to approve or revise the draft.
+Open [http://localhost:3000](http://localhost:3000).
 
-### Approve or revise a draft
+## API Endpoints
 
-`POST /api/travel/approve`
+### Health
+- `GET /health` — returns `{"status": "ok", "message": "...", "features": [...]}`
 
-Approve:
+### Authentication
+- `POST /api/auth/register` — `{ name, email, password }` -> returns `{ access_token, token_type, user }`
+- `POST /api/auth/login` — `{ email, password }` -> returns `{ access_token, token_type, user }`
+- `GET /api/auth/me` — Bearer JWT required -> returns current user profile
 
-```json
-{
-  "thread_id": "THREAD_ID_FROM_PREVIOUS_RESPONSE",
-  "approved": true,
-  "feedback": ""
-}
+### User-Scoped Trips (Bearer JWT required)
+- `GET /api/trips` — list authenticated user's saved trips
+- `POST /api/trips` — create a trip, run `run_travel_agent`, and persist plan + checklist items
+- `GET /api/trips/{trip_id}` — fetch full trip details & agent research
+- `PUT /api/trips/{trip_id}` — rename trip or save interactive checklist/order edits
+- `DELETE /api/trips/{trip_id}` — delete trip
+- `POST /api/trips/{trip_id}/approve` — `{ approved, feedback }` -> resumes HITL graph (`resume_travel_agent`)
+
+### Core LangGraph Endpoints (Preserved)
+- `POST /api/travel` — `{ message, thread_id? }`
+- `POST /api/travel/approve` — `{ thread_id, approved, feedback }`
+
+## Testing & Linting
+
+```powershell
+# Backend tests
+python -m unittest discover -s tests -v
+
+# Frontend lint, typecheck, tests, and production build
+cd frontend
+npm run lint
+npm run typecheck
+npm test
+npm run build
 ```
-
-Request a revision:
-
-```json
-{
-  "thread_id": "THREAD_ID_FROM_PREVIOUS_RESPONSE",
-  "approved": false,
-  "feedback": "Reduce the hotel cost and include one free afternoon."
-}
-```
-
-The API also provides `GET /health` for a basic health check.
-
-## Acknowledgments
-
-TripBuddy AI demonstrates how multi-agent systems, LLMs, and external APIs can be integrated into a practical travel planning application using LangGraph and LangChain.

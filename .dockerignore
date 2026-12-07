@@ -5,3 +5,12 @@ venv/
 ENV/
 env.bak/
 venv.bak/
+.env*
+frontend/.env*
+.git
+__pycache__/
+*.pyc
+tripbuddy_local.db
+frontend/node_modules
+frontend/.next
+frontend/out
