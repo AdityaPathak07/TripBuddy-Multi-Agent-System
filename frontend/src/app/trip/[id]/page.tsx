@@ -38,7 +38,7 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { ApiError, tripsApi } from "@/lib/api";
 import type { ItineraryItem, TripDetail } from "@/lib/types";
-import { cn, formatRelativeDate } from "@/lib/utils";
+import { cn, formatAgentOutput, formatRelativeDate } from "@/lib/utils";
 
 type TabKey = "interactive" | "full" | "flights" | "hotels" | "weather" | "budget";
 
@@ -200,7 +200,7 @@ export default function TripDetailPage() {
   }
 
   const result = trip.result_json || {};
-  const fullMarkdown = String(result.answer || result.itinerary || "");
+  const fullMarkdown = formatAgentOutput(result.answer || result.itinerary);
 
   const tabs: Array<{ key: TabKey; label: string; icon: React.ReactNode }> = [
     {
@@ -443,7 +443,7 @@ export default function TripDetailPage() {
             <CardTitle>Flight Research</CardTitle>
           </CardHeader>
           <CardContent>
-            <MarkdownView content={String(result.flight_results || "")} />
+            <MarkdownView content={formatAgentOutput(result.flight_results)} />
           </CardContent>
         </Card>
       ) : null}
@@ -454,7 +454,7 @@ export default function TripDetailPage() {
             <CardTitle>Hotel Suggestions</CardTitle>
           </CardHeader>
           <CardContent>
-            <MarkdownView content={String(result.hotel_results || "")} />
+            <MarkdownView content={formatAgentOutput(result.hotel_results)} />
           </CardContent>
         </Card>
       ) : null}
@@ -465,7 +465,7 @@ export default function TripDetailPage() {
             <CardTitle>Weather & Seasonal Guidance</CardTitle>
           </CardHeader>
           <CardContent>
-            <MarkdownView content={String(result.weather_results || "")} />
+            <MarkdownView content={formatAgentOutput(result.weather_results)} />
           </CardContent>
         </Card>
       ) : null}
@@ -476,7 +476,7 @@ export default function TripDetailPage() {
             <CardTitle>Budget Feasibility Analysis</CardTitle>
           </CardHeader>
           <CardContent>
-            <MarkdownView content={String(result.budget_results || "")} />
+            <MarkdownView content={formatAgentOutput(result.budget_results)} />
           </CardContent>
         </Card>
       ) : null}

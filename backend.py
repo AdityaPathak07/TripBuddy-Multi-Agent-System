@@ -195,6 +195,75 @@ def _content_to_text(content: Any) -> str:
     return "" if content is None else str(content)
 
 
+def _format_search_dict(data: dict[str, Any]) -> str:
+    """Format a Tavily-style search response dict as readable Markdown."""
+    sections: list[str] = []
+    answer = data.get("answer")
+    if isinstance(answer, str) and answer.strip():
+        sections.append(answer.strip())
+
+    results = data.get("results")
+    if isinstance(results, list):
+        for item in results:
+            if not isinstance(item, dict):
+                text_item = str(item).strip()
+                if text_item:
+                    sections.append(f"- {text_item}")
+                continue
+
+            title = str(item.get("title") or item.get("name") or "Suggested Stay").strip()
+            snippet = str(item.get("content") or item.get("snippet") or "").strip()
+            url = str(item.get("url") or "").strip()
+
+            lines = [f"### {title}"]
+            if snippet:
+                lines.append(snippet)
+            if url:
+                lines.append(f"Source: {url}")
+            sections.append("\n".join(lines))
+
+    if sections:
+        return "\n\n".join(sections)
+
+    text = data.get("text")
+    if isinstance(text, str) and text.strip():
+        return text.strip()
+
+    return json.dumps(data, indent=2, ensure_ascii=False)
+
+
+def _format_hotel_results(raw: Any) -> str:
+    """Normalize MCP/Tavily hotel search output into readable Markdown text."""
+    if raw is None:
+        return ""
+
+    if isinstance(raw, dict):
+        if "results" in raw or "answer" in raw:
+            return _format_search_dict(raw)
+        if isinstance(raw.get("text"), str):
+            return _format_hotel_results(raw["text"])
+        return json.dumps(raw, indent=2, ensure_ascii=False)
+
+    if isinstance(raw, list):
+        parts = [_format_hotel_results(part) for part in raw]
+        joined = "\n\n".join(part for part in parts if part)
+        return joined
+
+    text = raw if isinstance(raw, str) else str(raw)
+    stripped = text.strip()
+    if stripped.startswith(("{", "[")):
+        try:
+            parsed = json.loads(stripped)
+            if isinstance(parsed, (dict, list)):
+                formatted = _format_hotel_results(parsed)
+                if formatted:
+                    return formatted
+        except (ValueError, TypeError):
+            pass
+
+    return stripped
+
+
 def _llm_text(system_prompt: str, user_prompt: str) -> str:
     response = _invoke_llm(
         [
@@ -444,9 +513,16 @@ def hotel_agent(state: TravelState):
     )
 
     try:
-        hotel_results = asyncio.run(
+        raw_hotel_results = asyncio.run(
             tavily_mcp_search(query)
         )
+        hotel_results = _format_hotel_results(raw_hotel_results)
+        if not hotel_results:
+            hotel_results = (
+                "No live hotel listings were returned. "
+                "Provide general accommodation and neighborhood guidance "
+                "based on the destination."
+            )
 
     except Exception as exc:
         print(
@@ -881,7 +957,7 @@ def _serialize_result(
             else result.get("approval_request", "")
         ),
         "flight_results": result.get("flight_results", ""),
-        "hotel_results": result.get("hotel_results", ""),
+        "hotel_results": _format_hotel_results(result.get("hotel_results", "")),
         "weather_results": result.get("weather_results", ""),
         "budget_results": result.get("budget_results", ""),
         "itinerary": (

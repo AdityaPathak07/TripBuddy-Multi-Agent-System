@@ -250,6 +250,25 @@ class TripBuddyApiTests(unittest.TestCase):
         self.assertTrue(res.json()["success"])
         self.assertEqual(res.json()["thread_id"], "legacy_123")
 
+    def test_format_hotel_results_handles_mcp_payloads(self) -> None:
+        from backend import _format_hotel_results
+
+        mcp_payload = [
+            {
+                "type": "text",
+                "text": (
+                    '{"results": [{"title": "Shinjuku Granbell Hotel", '
+                    '"content": "Modern stay near Kabukicho.", '
+                    '"url": "https://example.com/granbell"}]}'
+                ),
+            }
+        ]
+        formatted = _format_hotel_results(mcp_payload)
+        self.assertIn("### Shinjuku Granbell Hotel", formatted)
+        self.assertIn("Modern stay near Kabukicho.", formatted)
+        self.assertIn("Source: https://example.com/granbell", formatted)
+        self.assertNotIn("[object Object]", formatted)
+
 
 if __name__ == "__main__":
     unittest.main()
